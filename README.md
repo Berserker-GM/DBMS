@@ -6,8 +6,8 @@ zone's fire risk and raises alerts automatically when several danger signs appea
 together. **Most of the logic lives in the database** (constraints, triggers,
 views); the Python code only feeds data in and shows it.
 
-> Status: **Stage 2 of 4** (schema, seed data, views, risk score, report queries, 91 tests).
-> Triggers, simulator, API, dashboard and the demo script arrive in later stages.
+> Status: **Stage 3 of 4** (schema, views, triggers, alert rules and lifecycle, simulator; 142 tests).
+> The API, dashboard, docker-compose and the 5-minute demo script arrive in Stage 4.
 
 ## Requirements
 
@@ -44,8 +44,10 @@ If the PostgreSQL programs live elsewhere, set `PG_BIN` to their `bin` folder.
 ```
 db/migrations/   001_schema.sql (tables, types, constraints, rule/config rows)
                  002_views.sql  (views, risk-score functions, report queries)
-                 003_triggers.sql (stage 3)
+                 003_triggers.sql (reading validation, alert rules engine, alert lifecycle)
 db/reports/      report_queries.sql (example report calls for psql)
+wildfire/        shared Python: db.py (connection settings), ingest.py (insert + log rejections)
+simulator/       simulate.py (CLI), scenarios.py (value generators)
 db/seed/         001_seed.sql (4 zones, 5 stations, 12 nodes)
 db/manage.py     create/reset a database and apply migrations + seed
 .pgdata/         project-local PostgreSQL 18 server (git-ignored, created by pg-init)
@@ -226,6 +228,96 @@ Defined in 002_views.sql. `db/reports/report_queries.sql` has ready-made calls:
 ```
 (psql asks for the password from `.env`.)
 
+## Alerts (triggers)
+
+Everything below happens inside PostgreSQL. No client can skip it.
+
+**Reading validation** (`BEFORE INSERT` on `sensor_reading`). These cases can't be expressed as a CHECK
+constraint:
+
+| Case | SQLSTATE | Message (stored in `rejected_reading.error_message`) |
+|---|---|---|
+| node in maintenance/offline | `WF100` | `N-08: node is in maintenance, readings are only accepted from active nodes` |
+| timestamp > 5 min ahead (`system_config.max_future_skew_minutes`) | `WF101` | `N-01: reading time is 12.0 min in the future (limit 5 min), check the node clock` |
+| unknown node | `23503` | `Unknown node id 424242: no such sensor node` |
+
+The CHECK constraints from Stage 1 still reject out-of-range values. `wildfire/ingest.py` turns their
+violations into the same style of message, for example `N-11: humidity 150.0 % is outside 0 to 100 %`.
+After the failed insert rolls back, the client writes the attempt to `rejected_reading` in its own transaction.
+
+**Rules engine** (`AFTER INSERT` on `sensor_reading`):
+
+1. `matching_alert_rule()` returns the highest-severity enabled rule in `alert_rule` whose non-NULL
+   thresholds all hold. If nothing matches, the trigger stops.
+2. The trigger locks the zone row (`SELECT … FOR NO KEY UPDATE`), so readings for the same zone are
+   handled one at a time. Readings for other zones aren't blocked.
+3. What it does next depends on the zone's unresolved alert:
+   - **No unresolved alert:** it opens one. `ON CONFLICT … DO NOTHING` on the partial unique index is a backstop.
+   - **Higher severity than the current alert:** it escalates the **same** alert, updating severity, reason
+     and `escalated_at`. If the alert was acknowledged, it goes back to `open`, its acknowledgement is cleared,
+     and the reason says it was acknowledged by that person and needs re-acknowledging.
+   - **Same or lower severity:** it only updates `last_reading_id`. Alerts are never downgraded.
+4. The trigger reports what it did in the transaction-local setting `wildfire.alert_event`
+   (`escalated|1|critical|warning`). That's how the simulator can print `ESCALATED WARNING -> CRITICAL`.
+
+**Lifecycle** (`BEFORE UPDATE` on `alert_log`):
+
+```
+open ──► acknowledged ──► resolved
+  │            │
+  └────────────┴─────────► resolved        acknowledged ──► open   only when the alert escalates
+```
+
+- Acknowledging needs a name. `acknowledged_at`, `resolved_at` and `escalated_at` are set by the
+  trigger; values supplied by hand are ignored.
+- A resolved alert is final: any update fails with `WF410`, and new danger opens a new alert.
+- Illegal transitions fail with `WF409`, which the API will map to HTTP 409. Severity can't be lowered,
+  and zone, triggering reading and `opened_at` can't be changed (`WF410`).
+- `acknowledge_alert(id, name)` and `resolve_alert(id)` are thin wrappers for the API.
+
+**Concurrency.** Alert timestamps use `clock_timestamp()`, not `now()`. `now()` is the *transaction start*,
+so a session that waited on the zone lock would stamp its escalation *before* the alert it escalates.
+`tests/test_concurrency.py` caught exactly that.
+
+## Simulator
+
+```powershell
+.\.venv\Scripts\python.exe simulator\simulate.py --scenario normal   --duration 60 --interval 2
+.\.venv\Scripts\python.exe simulator\simulate.py --scenario heatwave --duration 30 --interval 2
+.\.venv\Scripts\python.exe simulator\simulate.py --scenario fire     --zone "Pine Ridge" --duration 60 --interval 2 --seed 7 --demo
+.\.venv\Scripts\python.exe simulator\simulate.py --scenario faulty   --duration 90 --interval 5 --seed 4 --demo
+```
+
+| Option | Meaning |
+|---|---|
+| `--scenario` | `normal`, `heatwave`, `fire` or `faulty` (below) |
+| `--interval` / `--duration` | seconds between ticks / seconds to run; each tick sends one reading per node |
+| `--ticks` | number of ticks instead of a duration (with `--interval 0` it runs as fast as possible) |
+| `--zone` | `fire`: the zone that burns (default Pine Ridge). Other scenarios: only simulate this zone |
+| `--seed` | makes the generated values reproducible |
+| `--start-hour` | where the simulated day/night cycle starts (default 14 = 14:00). Same `--seed` + `--start-hour` from the same database state gives byte-identical output |
+| `--demo` | sets `system_config` to a 1-minute silent threshold and 5-minute risk window for the run, and restores the previous values on exit, including Ctrl+C |
+| `--db` | database name (default `WILDFIRE_DB`) |
+
+The scenarios:
+- **normal**: safe values with noise. The day/night drift runs on a simulated clock that starts at `--start-hour` and moves 10 minutes per tick (each line shows it as `sim HH:MM`), so you can see it in a short run.
+- **heatwave**: hot and dry, but calm and smoke-free, so every zone in scope reaches Watch and nothing higher.
+- **fire**: the zone moves through four phases: smouldering, heating (Watch), smoke (Warning), fire front (Critical).
+  That produces **one** alert escalated twice. The other zones stay normal.
+- **faulty**: about 12 % of readings get an impossible value (humidity 150, 85 °C, wind −4, smoke 6200).
+  The maintenance node N-08 keeps trying, one node's clock jumps 12 minutes ahead, and one node goes silent
+  a quarter of the way through. Every rejection is printed and logged, and the run carries on.
+
+Every reading drains a little of its node's `battery_pct`. Each reading prints one line, for example:
+
+```
+[  5] sim 14:50  N-01 Pine Ridge   T  38.0 C  H  20.6 %  W  25.4 km/h  S  214.0 ppm  bat  95.7%  [smoke]  >> ALERT #1 ESCALATED WATCH -> WARNING
+[  6] sim 15:00  N-11 Cedar Mixed  T  19.4 C  H 150.0 %  W   5.0 km/h  S    4.1 ppm  REJECTED: N-11: humidity 150.0 % is outside 0 to 100 %
+```
+
+If a `--demo` run is killed outright (not with Ctrl+C), the next `--demo` run spots the leftover
+1 / 5 minute values and restores the defaults 10 / 30 when it finishes.
+
 ## Design notes (normalisation and integrity)
 
 - **3NF.** Every non-key column depends only on its table's key. A node's zone is
@@ -245,12 +337,15 @@ Defined in 002_views.sql. `db/reports/report_queries.sql` has ready-made calls:
 
 ## Tests
 
-`tests/test_views.py` (33 tests) covers silent-node detection (9 vs. 11 minutes, never-reported,
-maintenance/offline, config change), newest-reading selection and index use, every risk example above,
-the cap at 100, clamping at 0, band boundaries, the "no data" case, the averaging window,
-`v_active_alerts` (with alerts inserted directly) and all three reports.
+| File | Tests | Covers |
+|---|---|---|
+| `test_constraints.py` | 58 | impossible values rejected, boundaries accepted, keys and checks |
+| `test_views.py` | 33 | silent detection (9 vs. 11 min, never reported, maintenance/offline, config change), newest reading and index use, every risk example, cap at 100, clamp at 0, bands, "no data", the window, `v_active_alerts`, all three reports |
+| `test_triggers.py` | 37 | validation messages, each rule at and just below its threshold, highest severity wins, dedup (5 readings → 1 alert), escalation without downgrade, re-opening an acknowledged alert, every lifecycle transition, new alert after resolve |
+| `test_concurrency.py` | 2 | a forced interleaving (B waits on A's zone lock, then updates the same alert) and 25 rounds of truly simultaneous inserts: always one alert, never an error |
+| `test_simulator.py` | 12 | **end-to-end** through the real simulator: fire = one alert, watch → warning → critical; identical output for the same `--seed` + `--start-hour` (normal, fire, faulty); start hour shifts the day/night cycle; heatwave = Watch only; battery drain; faulty run logs rejections and goes silent; `--demo` restores config, also on Ctrl+C; the CLI as a subprocess |
 
-`tests/test_constraints.py` has 58 constraint tests. They cover each impossible
-value being rejected, the boundary values being accepted, uniqueness, the
-same-zone station rule, the one-unresolved-alert index and the status/timestamp checks.
-Each test runs in a transaction that is rolled back afterwards.
+Tests that must commit (concurrency, simulator) use the `committed` fixture. It truncates readings, alerts
+and rejections afterwards and restores batteries, statuses and config.
+
+All other tests run inside a transaction that is rolled back afterwards.

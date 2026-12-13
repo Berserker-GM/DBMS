@@ -172,7 +172,7 @@ SELECT
     a.acknowledged_at,
     a.acknowledged_by,
     now() - a.opened_at  AS open_for,
-    floor(extract(epoch FROM now() - a.opened_at) / 60)::int AS open_minutes,
+    GREATEST(0, floor(extract(epoch FROM now() - a.opened_at) / 60))::int AS open_minutes,
     a.trigger_reading_id,
     a.last_reading_id,
     n.id                 AS trigger_node_id,

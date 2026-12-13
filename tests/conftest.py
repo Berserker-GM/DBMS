@@ -49,6 +49,33 @@ def conn(test_db: str):
 
 
 @pytest.fixture
+def committed(test_db: str):
+    """For tests that must COMMIT (concurrency, simulator end-to-end).
+
+    Yields the test database name, then removes every reading/alert/rejection and
+    restores node batteries/statuses and system_config, so other tests see the seed.
+    """
+    with psycopg.connect(manage.conninfo(test_db), autocommit=True) as c:
+        nodes = c.execute("SELECT id, battery_pct, status FROM sensor_node").fetchall()
+        config = c.execute(
+            "SELECT silent_threshold_minutes, risk_window_minutes, max_future_skew_minutes FROM system_config"
+        ).fetchone()
+        rules = c.execute("SELECT severity, is_enabled FROM alert_rule").fetchall()
+    try:
+        yield test_db
+    finally:
+        with psycopg.connect(manage.conninfo(test_db), autocommit=True) as c:
+            c.execute("TRUNCATE alert_log, sensor_reading, rejected_reading RESTART IDENTITY")
+            for node_id, battery, status in nodes:
+                c.execute("UPDATE sensor_node SET battery_pct = %s, status = %s WHERE id = %s",
+                          (battery, status, node_id))
+            c.execute("""UPDATE system_config SET silent_threshold_minutes = %s, risk_window_minutes = %s,
+                                                  max_future_skew_minutes = %s""", config)
+            for severity, enabled in rules:
+                c.execute("UPDATE alert_rule SET is_enabled = %s WHERE severity = %s", (enabled, severity))
+
+
+@pytest.fixture
 def ids(conn) -> dict[str, int]:
     """Map seed names/codes to their generated ids, e.g. ids['N-01'], ids['Pine Ridge']."""
     found: dict[str, int] = {}

@@ -18,36 +18,12 @@ import psycopg
 from psycopg import sql
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from wildfire.db import conninfo, load_env, main_db_name, test_db_name  # noqa: E402
+
 MIGRATIONS = ROOT / "db" / "migrations"
 SEED = ROOT / "db" / "seed"
-
-
-def load_env() -> None:
-    """Load .env if python-dotenv is installed; real env vars win."""
-    try:
-        from dotenv import load_dotenv
-    except ImportError:
-        return
-    load_dotenv(ROOT / ".env", override=False)
-
-
-def conninfo(dbname: str) -> str:
-    """Build a libpq conninfo from the standard PG* variables plus a db name."""
-    return psycopg.conninfo.make_conninfo(
-        host=os.getenv("PGHOST", "localhost"),
-        port=os.getenv("PGPORT", "5432"),
-        user=os.getenv("PGUSER", "postgres"),
-        password=os.getenv("PGPASSWORD") or None,
-        dbname=dbname,
-    )
-
-
-def main_db_name() -> str:
-    return os.getenv("WILDFIRE_DB", "wildfire")
-
-
-def test_db_name() -> str:
-    return os.getenv("WILDFIRE_TEST_DB", "wildfire_test")
 
 
 def sql_files(include_seed: bool) -> list[Path]:
