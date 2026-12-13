@@ -1,6 +1,7 @@
 -- =====================================================================
 -- 001_seed.sql: sample network for the demo and tests
 -- 4 zones, 5 stations (2 in the largest zone), 12 nodes (3 per zone).
+-- N-06 starts with a low battery (18 %) so the low-battery report has something to show.
 -- Names and coordinates are made up. Rows are looked up by name, never by
 -- hard-coded id, so the seed works on any fresh database.
 -- =====================================================================
@@ -32,7 +33,7 @@ FROM (VALUES
     -- Dry Grass Plateau
     ('N-04', 'WS-DGP',      30.290100, 78.395500, 99.0, 'active',      TIMESTAMPTZ '2025-03-18 10:00+00'),
     ('N-05', 'WS-DGP',      30.274600, 78.410700, 73.5, 'active',      TIMESTAMPTZ '2025-03-18 10:30+00'),
-    ('N-06', 'WS-DGP',      30.268200, 78.389900, 64.0, 'active',      TIMESTAMPTZ '2025-03-18 11:00+00'),
+    ('N-06', 'WS-DGP',      30.268200, 78.389900, 18.0, 'active',      TIMESTAMPTZ '2025-03-18 11:00+00'),
     -- Oak Hollow: one node is in maintenance (its readings must be rejected)
     ('N-07', 'WS-OH',       30.181900, 78.545000, 92.0, 'active',      TIMESTAMPTZ '2025-03-20 10:00+00'),
     ('N-08', 'WS-OH',       30.169400, 78.560300, 41.0, 'maintenance', TIMESTAMPTZ '2025-03-20 10:30+00'),
