@@ -1,0 +1,47 @@
+# OPTIONAL route: PostgreSQL 18 + the API in containers. The normal setup
+# (run.ps1 + the project-local server on port 5433) does not use this file.
+#
+#   docker compose up --build        -> dashboard on http://127.0.0.1:8000
+#   docker compose exec api python simulator/simulate.py --scenario fire --demo
+#
+# The database is published on 127.0.0.1:5434 so it never clashes with the
+# local server on 5433 or a PostgreSQL service on 5432.
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${COMPOSE_DB_PASSWORD:-wildfire-dev-only}
+      POSTGRES_DB: wildfire
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      # Run once, in name order, when the volume is first created.
+      - ./db/migrations/001_schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+      - ./db/migrations/002_views.sql:/docker-entrypoint-initdb.d/002_views.sql:ro
+      - ./db/migrations/003_triggers.sql:/docker-entrypoint-initdb.d/003_triggers.sql:ro
+      - ./db/migrations/004_api_views.sql:/docker-entrypoint-initdb.d/004_api_views.sql:ro
+      - ./db/seed/001_seed.sql:/docker-entrypoint-initdb.d/900_seed.sql:ro
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d wildfire"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: .
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: ${COMPOSE_DB_PASSWORD:-wildfire-dev-only}
+      WILDFIRE_DB: wildfire
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

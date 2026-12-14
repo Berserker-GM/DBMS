@@ -7,6 +7,7 @@
 --   WF101  reading timestamp too far in the future
 --   WF409  illegal alert status transition (the API maps this to HTTP 409)
 --   WF410  attempt to change a resolved alert / downgrade / edit a fixed column
+--   WF404  acknowledge/resolve an alert that does not exist (the API maps this to HTTP 404)
 -- Messages start with the node code and say why, because they are stored
 -- verbatim in rejected_reading.error_message and shown on the dashboard.
 -- =====================================================================
@@ -260,22 +261,45 @@ COMMENT ON TRIGGER alert_log_lifecycle ON alert_log IS
 -- 5. Convenience procedures used by the API (Stage 4) and the demo
 -- ---------------------------------------------------------------------
 CREATE FUNCTION acknowledge_alert(p_alert_id INTEGER, p_by TEXT) RETURNS alert_log
-LANGUAGE sql AS $$
-    UPDATE alert_log SET status = 'acknowledged', acknowledged_by = p_by
+LANGUAGE plpgsql AS $$
+DECLARE
+    v alert_log;
+BEGIN
+    SELECT * INTO v FROM alert_log WHERE id = p_alert_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Alert % does not exist', p_alert_id USING ERRCODE = 'WF404';
+    END IF;
+    IF v.status = 'acknowledged' THEN
+        RAISE EXCEPTION 'Alert % is already acknowledged by %', p_alert_id, v.acknowledged_by
+            USING ERRCODE = 'WF409';
+    END IF;
+    -- The lifecycle trigger checks the transition (e.g. resolved is final) and stamps the time.
+    UPDATE alert_log SET status = 'acknowledged', acknowledged_by = btrim(p_by)
     WHERE id = p_alert_id
-    RETURNING *;
+    RETURNING * INTO v;
+    RETURN v;
+END;
 $$;
 COMMENT ON FUNCTION acknowledge_alert(INTEGER, TEXT) IS
-    'Acknowledge an alert; the lifecycle trigger validates the transition and stamps the time.';
+    'Acknowledge an alert. WF404 if it does not exist, WF409 if already acknowledged; the lifecycle '
+    'trigger rejects other illegal transitions and stamps acknowledged_at.';
 
 CREATE FUNCTION resolve_alert(p_alert_id INTEGER) RETURNS alert_log
-LANGUAGE sql AS $$
-    UPDATE alert_log SET status = 'resolved'
-    WHERE id = p_alert_id
-    RETURNING *;
+LANGUAGE plpgsql AS $$
+DECLARE
+    v alert_log;
+BEGIN
+    SELECT * INTO v FROM alert_log WHERE id = p_alert_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Alert % does not exist', p_alert_id USING ERRCODE = 'WF404';
+    END IF;
+    UPDATE alert_log SET status = 'resolved' WHERE id = p_alert_id RETURNING * INTO v;
+    RETURN v;
+END;
 $$;
 COMMENT ON FUNCTION resolve_alert(INTEGER) IS
-    'Resolve an alert; the lifecycle trigger validates the transition and stamps the time.';
+    'Resolve an alert. WF404 if it does not exist; the lifecycle trigger refuses resolved alerts '
+    '(WF410) and stamps resolved_at.';
 
 COMMENT ON COLUMN alert_log.trigger_reading_id IS
     'The reading that opened the alert. Fixed for the alert''s lifetime (see last_reading_id).';

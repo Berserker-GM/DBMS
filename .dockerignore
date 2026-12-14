@@ -1,0 +1,7 @@
+.venv/
+.pgdata/
+.env
+pg.log
+__pycache__/
+.pytest_cache/
+.git/

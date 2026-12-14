@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wildfire Early-Warning Dashboard</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}?v={{ asset_version }}">
+</head>
+<body data-refresh="{{ refresh_seconds }}">
+  <header>
+    <div>
+      <h1>Wildfire Early-Warning</h1>
+      <p class="sub">Forest zone risk, alerts and sensor health. Every number comes from a PostgreSQL view.</p>
+    </div>
+    <div class="status">
+      <span id="updated">Loading…</span>
+      <span class="hint">refreshes every {{ refresh_seconds }} s</span>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main>
+    <section class="panel wide">
+      <h2>Zone risk <small>average of the risk window (trend), next to the zone's open alert (instant)</small></h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Zone</th><th>Vegetation</th><th class="num">Risk</th><th>Band</th><th>Alert</th>
+            <th class="num">Avg temp</th><th class="num">Avg humidity</th><th class="num">Avg wind</th>
+            <th class="num">Avg smoke</th><th class="num">Readings / nodes</th>
+          </tr>
+        </thead>
+        <tbody id="zones"><tr><td colspan="10" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </section>
+
+    <section class="panel wide">
+      <div class="panel-head">
+        <h2>Active alerts <span id="alert-count" class="count">0</span></h2>
+        <label class="who">Acknowledge as
+          <input id="ack-name" type="text" maxlength="100" placeholder="your name" autocomplete="name">
+        </label>
+      </div>
+      <div id="alerts"><p class="empty">Loading…</p></div>
+    </section>
+
+    <section class="panel">
+      <h2>Silent and maintenance nodes <span id="node-count" class="count">0</span></h2>
+      <ul id="nodes" class="list"><li class="empty">Loading…</li></ul>
+    </section>
+
+    <section class="panel">
+      <h2>Rejected readings, last hour <span id="reject-count" class="count">0</span></h2>
+      <ul id="rejections" class="list"><li class="empty">Loading…</li></ul>
+    </section>
+  </main>
+
+  <script src="{{ url_for('static', path='app.js') }}?v={{ asset_version }}"></script>
+</body>
+</html>

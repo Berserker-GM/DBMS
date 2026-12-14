@@ -14,10 +14,14 @@
     .\run.ps1 test       # run pytest (rebuilds 'wildfire_test' automatically)
 .EXAMPLE
     .\run.ps1 check-db   # show which PostgreSQL server the settings point at
+.EXAMPLE
+    .\run.ps1 api        # serve the API and dashboard on http://127.0.0.1:8000 (Ctrl+C to stop)
+.EXAMPLE
+    .\run.ps1 sim fire --zone "Pine Ridge" --demo   # run the simulator (scenario first, then options)
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'setup', 'pg-init', 'pg-start', 'pg-stop', 'pg-status', 'db-reset', 'test', 'check-db')]
+    [ValidateSet('help', 'setup', 'pg-init', 'pg-start', 'pg-stop', 'pg-status', 'db-reset', 'test', 'check-db', 'api', 'sim')]
     [string]$Task = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -123,6 +127,16 @@ switch ($Task) {
     'test' {
         Assert-Venv
         & $Python -m pytest @Rest
+    }
+    'api' {
+        Assert-Venv
+        & $Python -m api
+    }
+    'sim' {
+        Assert-Venv
+        if (-not $Rest -or $Rest[0].StartsWith('-')) { throw "Usage: .\run.ps1 sim <normal|heatwave|fire|faulty> [options]" }
+        $scenario, $options = $Rest[0], @($Rest | Select-Object -Skip 1)
+        & $Python simulator\simulate.py --scenario $scenario @options
     }
     'check-db' {
         Assert-Venv

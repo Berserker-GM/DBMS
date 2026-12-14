@@ -16,7 +16,7 @@ Scenarios
               escalations of ONE alert; the other zones stay normal
     faulty    normal values plus invalid ones (rejected and logged, never fatal), a node in
               maintenance that keeps trying, one future-dated reading, and one node that
-              goes silent a quarter of the way through
+              goes silent after its first reading (flagged ~1 min later with --demo)
 
 --demo shortens system_config (silent threshold 1 min, risk window 5 min) for the run
 and restores the previous values on exit, including Ctrl+C.
@@ -203,7 +203,7 @@ def run(cfg: SimConfig) -> Summary:
         silent_node, silent_from = None, None
         if cfg.scenario == "faulty":
             silent_node = rng.choice(senders[1:])     # senders[0] sends the future-dated reading
-            silent_from = max(1, ticks // 4)
+            silent_from = 1        # after its first reading: silent ~1 min in with --demo
             summary.silent_node = silent_node.code
 
         out(f"{len(senders)} reporting nodes, {ticks} ticks every {cfg.interval}s, seed {cfg.seed}, "

@@ -12,6 +12,7 @@ from datetime import datetime
 
 import psycopg
 from psycopg import errors
+from psycopg.rows import tuple_row
 
 # Column -> (label, unit, low, high), matching the CHECKs in 001_schema.sql.
 # Used only to phrase CHECK-violation messages; the limits are enforced by the DB.
@@ -68,16 +69,17 @@ def insert_reading(
         "wind_kmh": wind_kmh, "smoke_ppm": smoke_ppm,
     }
     label = node_label or f"node {node_id}"
+    cur = conn.cursor(row_factory=tuple_row)    # independent of the caller's row factory
     try:
         with conn.transaction():
-            reading_id = conn.execute(
+            reading_id = cur.execute(
                 """INSERT INTO sensor_reading (node_id, recorded_at, temperature_c, humidity_pct, wind_kmh, smoke_ppm)
                    VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
                 (node_id, recorded_at, temperature_c, humidity_pct, wind_kmh, smoke_ppm),
             ).fetchone()[0]
             # What did the AFTER INSERT trigger do? It reports in a transaction-local
             # setting: 'event|alert_id|severity|previous_severity' (empty if no rule matched).
-            event = conn.execute("SELECT current_setting('wildfire.alert_event', true)").fetchone()[0]
+            event = cur.execute("SELECT current_setting('wildfire.alert_event', true)").fetchone()[0]
     except psycopg.Error as exc:
         # The failed transaction has rolled back; record the rejection in a new one.
         message = friendly_error(exc, label, values)

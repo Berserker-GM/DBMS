@@ -6,8 +6,10 @@ zone's fire risk and raises alerts automatically when several danger signs appea
 together. **Most of the logic lives in the database** (constraints, triggers,
 views); the Python code only feeds data in and shows it.
 
-> Status: **Stage 3 of 4** (schema, views, triggers, alert rules and lifecycle, simulator; 142 tests).
-> The API, dashboard, docker-compose and the 5-minute demo script arrive in Stage 4.
+> Status: **complete**: schema, views, triggers, simulator, API and dashboard, with 160 tests.
+> Jump to the [5-minute demo script](#5-minute-demo-script).
+
+![Dashboard during the fire scenario](docs/dashboard-fire.jpg)
 
 ## Requirements
 
@@ -15,7 +17,7 @@ views); the Python code only feeds data in and shows it.
 - PostgreSQL 18 programs installed (the EDB installer puts them in `C:\Program Files\PostgreSQL\18\bin`)
 - Python 3.11+
 
-Docker is **not** required. An optional `docker-compose.yml` (postgres:18) is added in Stage 4.
+Docker is **not** required. `docker-compose.yml` is an optional alternative (untested; see [Optional: Docker (UNTESTED)](#optional-docker-untested)).
 
 ## Setup
 
@@ -48,6 +50,8 @@ db/migrations/   001_schema.sql (tables, types, constraints, rule/config rows)
 db/reports/      report_queries.sql (example report calls for psql)
 wildfire/        shared Python: db.py (connection settings), ingest.py (insert + log rejections)
 simulator/       simulate.py (CLI), scenarios.py (value generators)
+api/             main.py (FastAPI), __main__.py (python -m api), templates/, static/ (dashboard)
+db/migrations/   004_api_views.sql (read models for the API: zone status, alerts, attention, rejections)
 db/seed/         001_seed.sql (4 zones, 5 stations, 12 nodes)
 db/manage.py     create/reset a database and apply migrations + seed
 .pgdata/         project-local PostgreSQL 18 server (git-ignored, created by pg-init)
@@ -306,7 +310,7 @@ The scenarios:
   That produces **one** alert escalated twice. The other zones stay normal.
 - **faulty**: about 12 % of readings get an impossible value (humidity 150, 85 °C, wind −4, smoke 6200).
   The maintenance node N-08 keeps trying, one node's clock jumps 12 minutes ahead, and one node goes silent
-  a quarter of the way through. Every rejection is printed and logged, and the run carries on.
+  after its first reading, so with `--demo` it's flagged about a minute into the run. Every rejection is printed and logged, and the run carries on.
 
 Every reading drains a little of its node's `battery_pct`. Each reading prints one line, for example:
 
@@ -317,6 +321,89 @@ Every reading drains a little of its node's `battery_pct`. Each reading prints o
 
 If a `--demo` run is killed outright (not with Ctrl+C), the next `--demo` run spots the leftover
 1 / 5 minute values and restores the defaults 10 / 30 when it finishes.
+
+## API
+
+`.\run.ps1 api` serves the API and the dashboard on **http://127.0.0.1:8000** only, not on other
+network interfaces. It reads the database settings from `.env`. Interactive docs are at `/docs`.
+
+| Method and path | Reads / calls | Notes |
+|---|---|---|
+| `GET /zones/risk` | `v_zone_status` | risk score and band, plus the zone's unresolved alert |
+| `GET /nodes/latest` | `v_latest_telemetry` | every node's newest reading |
+| `GET /nodes/attention` | `v_node_attention` | silent nodes and maintenance/offline nodes |
+| `GET /alerts?status=` | `v_active_alerts` / `v_alerts` | `active` (default), `open`, `acknowledged`, `resolved`, `all` |
+| `GET /zones/{id}/readings?minutes=30` | `v_reading_detail` | 404 for an unknown zone |
+| `GET /rejections?minutes=60` | `v_rejected_reading` | count plus the newest messages |
+| `POST /alerts/{id}/acknowledge` `{"name": "…"}` | `acknowledge_alert()` | blank name → 422; already acknowledged or resolved → **409** |
+| `POST /alerts/{id}/resolve` | `resolve_alert()` | resolved alerts are final → **409**; unknown alert → 404 |
+| `POST /readings` | `INSERT` via `wildfire/ingest.py` | 201 with the alert event, or **422** with the plain-language reason (also logged) |
+| `GET /health` | `SHOW server_version` | |
+
+The 409 body is the database's own message, for example
+`{"detail": "Alert 1 is resolved and final; new danger opens a new alert"}`.
+
+If PostgreSQL is down, every endpoint returns **503** with
+`Database unavailable at localhost:5433. Start it with .\run.ps1 pg-start (then reload this page).`
+The dashboard shows the same message in a red banner instead of a stack trace.
+
+A test (`test_api_reads_only_from_views`) checks that every `FROM`/`JOIN` in `api/main.py` targets a `v_*` view.
+
+```powershell
+Invoke-RestMethod -Method Post http://127.0.0.1:8000/readings -ContentType application/json -Body '{"node_code":"N-04","temperature_c":41,"humidity_pct":18,"wind_kmh":22,"smoke_ppm":320}'
+```
+
+## Dashboard
+
+http://127.0.0.1:8000/ refreshes every 5 seconds and has four panels:
+
+1. **Zone risk**: the score and its colour band (the 30-minute *trend*) next to the zone's open alert
+   severity (the *instant* signal). A ✓ marks an acknowledged alert.
+2. **Active alerts**: severity, reason, how long it has been open, and the triggering node and its
+   coordinates. Type your name once in "Acknowledge as" (it's remembered), then use **Acknowledge** / **Resolve**.
+   Errors such as a 409 appear in a banner.
+3. **Silent and maintenance nodes**: a silent node is a fault (red); maintenance/offline is planned downtime (grey).
+4. **Rejected readings, last hour**: the count plus the plain-language messages from `rejected_reading`.
+
+A panel only redraws when its data has changed, so its buttons aren't replaced while you're clicking them.
+
+![All four panels: a critical alert, a silent node, planned maintenance and rejected readings](docs/dashboard-all-panels.jpg)
+
+## 5-minute demo script
+
+From a freshly rebooted PC, with setup already done once (`setup` and `pg-init`). Use **two** PowerShell
+windows in the project folder: window A runs the API, window B everything else.
+
+| # | Window | Command / action | Takes | What to point out |
+|---|---|---|---|---|
+| 1 | B | `.\run.ps1 pg-start` | ~3 s | the project's own PostgreSQL 18 on port 5433 |
+| 2 | B | `.\run.ps1 db-reset` | ~3 s | migrations 001–004 and the seed are applied |
+| 3 | A | `.\run.ps1 api` | ~2 s | listens on 127.0.0.1:8000 only; leave it running |
+| 4 | browser | open http://127.0.0.1:8000/ | ~20 s | every zone shows **no data**, not "low"; N-08 is in maintenance; type your name in "Acknowledge as" |
+| 5 | B | `.\run.ps1 sim fire --zone "Pine Ridge" --duration 60 --interval 2 --seed 7 --demo` | 60 s | the terminal prints `ALERT #1 OPENED WATCH` (~10 s), then `ESCALATED WATCH -> WARNING` (~25 s), then `WARNING -> CRITICAL` (~40 s). The dashboard shows **one** alert changing colour, and Pine Ridge's band climbs to EXTREME |
+| 6 | browser | click **Acknowledge** on alert #1 | ~20 s | status changes to acknowledged by your name; the zone shows `CRITICAL ✓` |
+| 7 | browser | click **Resolve** | ~20 s | the alert leaves the list. Optional: run `Invoke-RestMethod -Method Post http://127.0.0.1:8000/alerts/1/resolve` to show the **409** "resolved and final" |
+| 8 | B | `.\run.ps1 sim faulty --duration 120 --interval 5 --seed 4 --demo` | 2 min | the terminal prints `REJECTED: N-11: humidity 150.0 % is outside 0 to 100 %` and similar lines; they appear under "Rejected readings". About 1 min in, one node shows as **SILENT** (demo threshold 1 min) until the run ends |
+| 9 | — | Ctrl+C in window A | — | `--demo` has already restored the normal thresholds (10 / 30 min) |
+
+That's about 5½ minutes in total. To run it again, start from step 2: `db-reset` gives a clean database.
+If the dashboard shows "Database unavailable", step 1 was skipped.
+
+## Optional: Docker (UNTESTED)
+
+> **Untested.** Docker isn't installed on the development machine, so `docker-compose.yml` and the
+> `Dockerfile` have never been run. The supported route is the local PostgreSQL 18 setup above.
+
+Nothing depends on Docker. If it's installed:
+
+```powershell
+docker compose up --build        # PostgreSQL 18 + API, dashboard on http://127.0.0.1:8000
+docker compose exec api python simulator/simulate.py --scenario fire --demo
+```
+
+The container database is published on `127.0.0.1:5434`, so it doesn't clash with the local server on 5433.
+The schema and seed load the first time the volume is created; `docker compose down -v` starts over.
+Stop the local `.\run.ps1 api` first, because both use port 8000.
 
 ## Design notes (normalisation and integrity)
 
@@ -343,9 +430,31 @@ If a `--demo` run is killed outright (not with Ctrl+C), the next `--demo` run sp
 | `test_views.py` | 33 | silent detection (9 vs. 11 min, never reported, maintenance/offline, config change), newest reading and index use, every risk example, cap at 100, clamp at 0, bands, "no data", the window, `v_active_alerts`, all three reports |
 | `test_triggers.py` | 37 | validation messages, each rule at and just below its threshold, highest severity wins, dedup (5 readings → 1 alert), escalation without downgrade, re-opening an acknowledged alert, every lifecycle transition, new alert after resolve |
 | `test_concurrency.py` | 2 | a forced interleaving (B waits on A's zone lock, then updates the same alert) and 25 rounds of truly simultaneous inserts: always one alert, never an error |
+| `test_api.py` | 18 | every endpoint through FastAPI's TestClient: happy paths, 409 with the database message, blank name → 422, 404s, rejected reading → 422 and logged, database down → 503 message, "reads only from views" |
 | `test_simulator.py` | 12 | **end-to-end** through the real simulator: fire = one alert, watch → warning → critical; identical output for the same `--seed` + `--start-hour` (normal, fire, faulty); start hour shifts the day/night cycle; heatwave = Watch only; battery drain; faulty run logs rejections and goes silent; `--demo` restores config, also on Ctrl+C; the CLI as a subprocess |
 
 Tests that must commit (concurrency, simulator) use the `committed` fixture. It truncates readings, alerts
 and rejections afterwards and restores batteries, statuses and config.
 
 All other tests run inside a transaction that is rolled back afterwards.
+
+## Limitations
+
+- **Simulated data.** There's no real hardware. The readings come from scenario generators with noise, so they
+  show that the database logic works, not how a real forest behaves.
+- **Fixed, illustrative rules.** The thresholds in `alert_rule` and the risk weights are demo values, not
+  fire science. They are easy to change, but nobody has calibrated them.
+- **No detection accuracy.** One node's reading can raise an alert, so a faulty sensor that still reports
+  values inside the valid ranges would cause a false alarm. The system doesn't measure precision or recall.
+- **Single site, no authentication.** The API is bound to 127.0.0.1 and has no logins. The "acknowledged by"
+  name is whatever the user types.
+- **Polling, not push.** The dashboard polls every 5 seconds. Fine for a demo, wasteful at scale.
+
+## Future work
+
+- **Confirmation from neighbouring nodes:** escalate only when two or more nodes in the zone, or the nearest
+  neighbours by distance, agree within a time window. This cuts false alarms from a single faulty sensor.
+- **Map view** of zones and nodes, with alert and silent markers (the coordinates are already stored).
+- **SMS / e-mail alerts** to rangers when an alert opens or escalates, for example via `LISTEN/NOTIFY` and a small worker.
+- **Real hardware:** LoRa/ESP32 nodes posting to `POST /readings` through a gateway, with authentication.
+- Table partitioning by month for `sensor_reading` once the data grows, and retention rules for old readings.

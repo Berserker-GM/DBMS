@@ -6,3 +6,4 @@ __pycache__/
 simulator/*.log
 .pgdata/
 pg.log
+.claude/
