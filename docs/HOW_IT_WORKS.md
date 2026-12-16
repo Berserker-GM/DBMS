@@ -25,7 +25,7 @@ Whatever inserts a reading (the simulator, the API, or you in psql), the same ru
 ┌──────────────────┐    INSERT readings     ┌───────────────────────────────────────────────┐
 │ simulator/       │ ─────────────────────► │ PostgreSQL 18  (project server, port 5433)     │
 │ simulate.py      │                        │                                               │
-└──────────────────┘                        │  tables ── constraints (CHECK, FK, UNIQUE)    │
+└──────────────────┘                        │  tables ── constraints (CHECK, FOREGIN KEY, UNIQUE)    │
 ┌──────────────────┐    any SQL             │    │                                          │
 │ you, in psql     │ ─────────────────────► │    ├─ BEFORE INSERT trigger: validate reading  │
 └──────────────────┘                        │    ├─ AFTER INSERT trigger: alert rules engine │
