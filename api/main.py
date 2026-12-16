@@ -6,12 +6,16 @@ Rules for this file:
   resolve_alert() and wildfire.ingest (one reading insert per request).
 - No risk or alert logic here. Errors raised by the database are passed on
   with their message: WF409/WF410 -> 409, WF404 -> 404, rejected reading -> 422.
+- Live updates: GET /events holds a LISTEN wildfire_changes connection open and
+  forwards every NOTIFY (sent by the change_log triggers) to the browser as a
+  Server-Sent Event, so any committed change is on the dashboard at once.
 
 Run it with  .\\run.ps1 api  (binds 127.0.0.1:8000 only).
 """
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,7 +24,7 @@ from typing import Literal
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from psycopg.rows import dict_row
@@ -41,6 +45,10 @@ app.state.dbname = None          # None -> WILDFIRE_DB; tests point this at the 
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 
+API_APP_NAME = "wildfire-api"            # application_name: change_log shows changes made via the API as this
+CHANGE_CHANNEL = "wildfire_changes"      # NOTIFY channel used by the log_change() triggers (005_change_feed.sql)
+KEEPALIVE_SECONDS = 15
+
 
 # ------------------------------------------------------------------ database
 class DatabaseUnavailable(Exception):
@@ -55,7 +63,7 @@ def unavailable_message() -> str:
 
 def get_conn(request: Request):
     try:
-        conn = psycopg.connect(db.conninfo(request.app.state.dbname), autocommit=True,
+        conn = psycopg.connect(db.conninfo(request.app.state.dbname, API_APP_NAME), autocommit=True,
                                connect_timeout=3, row_factory=dict_row)
     except psycopg.OperationalError as exc:
         raise DatabaseUnavailable(str(exc)) from exc
@@ -128,8 +136,11 @@ def dashboard(request: Request):
 
 @app.get("/health")
 def health(conn=Depends(get_conn)):
+    """Which PostgreSQL server and database the API is connected to (shown in the dashboard header)."""
     version = conn.execute("SHOW server_version").fetchone()["server_version"]
-    return {"database": "ok", "postgres": version}
+    info = conn.info
+    return {"database": "ok", "postgres": version, "dbname": info.dbname,
+            "host": info.host, "port": info.port, "live_channel": CHANGE_CHANNEL}
 
 
 # ---------------------------------------------------------------- read API
@@ -184,6 +195,48 @@ def rejections(minutes: int = Query(60, ge=1, le=7 * 24 * 60), limit: int = Quer
     items = rows(conn, f"SELECT * FROM v_rejected_reading {where} ORDER BY rejection_id DESC LIMIT %s",
                  (minutes, limit))
     return {"minutes": minutes, "count": count, "items": items}
+
+
+@app.get("/changes")
+def changes(limit: int = Query(25, ge=1, le=500), after_id: int = Query(0, ge=0), conn=Depends(get_conn)):
+    """Newest rows of the change_log audit trail: every inserted, updated or deleted row."""
+    return rows(conn, "SELECT * FROM v_change_feed WHERE change_id > %s ORDER BY change_id DESC LIMIT %s",
+                (after_id, limit))
+
+
+# -------------------------------------------------------------- live push
+def sse(event: str, data: str) -> str:
+    return f"event: {event}\ndata: {data}\n\n"
+
+
+def change_stream(listen_conn: psycopg.Connection, keepalive: float = KEEPALIVE_SECONDS):
+    """Yield Server-Sent Events: one 'change' event per NOTIFY on wildfire_changes.
+
+    `listen_conn` must already be LISTENing. A comment line is sent every `keepalive`
+    seconds so proxies keep the connection open and a closed browser tab is noticed.
+    The connection is closed when the generator is closed (tab closed, server stopped).
+    """
+    try:
+        yield "retry: 3000\n\n" + sse("ready", json.dumps({"channel": CHANGE_CHANNEL}))
+        while True:
+            for notify in listen_conn.notifies(timeout=keepalive):
+                yield sse("change", notify.payload)
+            yield ": keep-alive\n\n"
+    finally:
+        listen_conn.close()
+
+
+@app.get("/events")
+def events(request: Request):
+    """Server-Sent Events stream of database changes (PostgreSQL LISTEN/NOTIFY -> browser)."""
+    try:
+        listen_conn = psycopg.connect(db.conninfo(request.app.state.dbname, API_APP_NAME + "-listen"),
+                                      autocommit=True, connect_timeout=3)
+    except psycopg.OperationalError as exc:
+        raise DatabaseUnavailable(str(exc)) from exc
+    listen_conn.execute(f"LISTEN {CHANGE_CHANNEL}")
+    return StreamingResponse(change_stream(listen_conn), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 # --------------------------------------------------------------- write API

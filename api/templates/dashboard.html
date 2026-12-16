@@ -13,16 +13,41 @@
       <p class="sub">Forest zone risk, alerts and sensor health. Every number comes from a PostgreSQL view.</p>
     </div>
     <div class="status">
+      <span id="live" class="live off" title="Live push from PostgreSQL (LISTEN/NOTIFY → Server-Sent Events)">○ connecting…</span>
       <span id="updated">Loading…</span>
-      <span class="hint">refreshes every {{ refresh_seconds }} s</span>
+      <span class="hint">pushed on every database change · also polls every {{ refresh_seconds }} s</span>
     </div>
   </header>
 
   <div id="banner" class="banner" hidden></div>
 
+  <!-- How a change travels from the database to this page. Each step lights up when a change passes. -->
+  <section class="flow" aria-label="Backend to frontend data flow">
+    <div class="step" id="flow-db">
+      <b>PostgreSQL 18</b>
+      <span id="conn-info">database ?</span>
+    </div>
+    <div class="arrow">→</div>
+    <div class="step" id="flow-trigger">
+      <b>Trigger log_change()</b>
+      <span>writes change_log + NOTIFY</span>
+    </div>
+    <div class="arrow">→</div>
+    <div class="step" id="flow-api">
+      <b>FastAPI</b>
+      <span>LISTEN wildfire_changes → GET /events</span>
+    </div>
+    <div class="arrow">→</div>
+    <div class="step" id="flow-page">
+      <b>This page</b>
+      <span><span id="change-total">0</span> change(s) received live</span>
+    </div>
+  </section>
+
   <main>
-    <section class="panel wide">
-      <h2>Zone risk <small>average of the risk window (trend), next to the zone's open alert (instant)</small></h2>
+    <section class="panel wide" id="panel-zones">
+      <h2>Zone risk <small>average of the risk window (trend), next to the zone's open alert (instant)</small>
+        <code class="src">GET /zones/risk ← v_zone_status</code></h2>
       <table>
         <thead>
           <tr>
@@ -35,9 +60,10 @@
       </table>
     </section>
 
-    <section class="panel wide">
+    <section class="panel wide" id="panel-alerts">
       <div class="panel-head">
-        <h2>Active alerts <span id="alert-count" class="count">0</span></h2>
+        <h2>Active alerts <span id="alert-count" class="count">0</span>
+          <code class="src">GET /alerts ← v_active_alerts</code></h2>
         <label class="who">Acknowledge as
           <input id="ack-name" type="text" maxlength="100" placeholder="your name" autocomplete="name">
         </label>
@@ -45,14 +71,25 @@
       <div id="alerts"><p class="empty">Loading…</p></div>
     </section>
 
-    <section class="panel">
-      <h2>Silent and maintenance nodes <span id="node-count" class="count">0</span></h2>
+    <section class="panel" id="panel-nodes">
+      <h2>Silent and maintenance nodes <span id="node-count" class="count">0</span>
+        <code class="src">GET /nodes/attention ← v_node_attention</code></h2>
       <ul id="nodes" class="list"><li class="empty">Loading…</li></ul>
     </section>
 
-    <section class="panel">
-      <h2>Rejected readings, last hour <span id="reject-count" class="count">0</span></h2>
+    <section class="panel" id="panel-rejections">
+      <h2>Rejected readings, last hour <span id="reject-count" class="count">0</span>
+        <code class="src">GET /rejections ← v_rejected_reading</code></h2>
       <ul id="rejections" class="list"><li class="empty">Loading…</li></ul>
+    </section>
+
+    <section class="panel wide" id="panel-changes">
+      <h2>Live database changes <small>every INSERT / UPDATE / DELETE, from psql, the simulator or this page</small>
+        <code class="src">GET /changes ← v_change_feed · live: GET /events</code></h2>
+      <table class="feed">
+        <thead><tr><th>Time</th><th>Operation</th><th>Table</th><th>Row</th><th>What changed</th><th>Changed by</th></tr></thead>
+        <tbody id="changes"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+      </table>
     </section>
   </main>
 

@@ -6,7 +6,9 @@ zone's fire risk and raises alerts automatically when several danger signs appea
 together. **Most of the logic lives in the database** (constraints, triggers,
 views); the Python code only feeds data in and shows it.
 
-> Status: **complete**: schema, views, triggers, simulator, API and dashboard, with 160 tests.
+> Status: **complete**: schema, views, triggers, simulator, API and a **live** dashboard (every database
+> change is pushed to the page through PostgreSQL `LISTEN/NOTIFY`), with 170 tests.
+> New here? Read [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) for the full walkthrough.
 > Jump to the [5-minute demo script](#5-minute-demo-script).
 
 ![Dashboard during the fire scenario](docs/dashboard-fire.jpg)
@@ -30,6 +32,7 @@ password from the installer. `pg-init` generates a random password and writes it
 .\run.ps1 pg-init        # one-time: creates the project server in .pgdata (port 5433, localhost only)
 .\run.ps1 pg-start       # start it (after every reboot); pg-stop / pg-status also exist
 .\run.ps1 check-db       # prints the PostgreSQL version and port if the connection works
+.\run.ps1 psql           # opens psql on the 'wildfire' database (password read from .env, never shown)
 .\run.ps1 db-reset       # builds the 'wildfire' database: migrations + seed
 .\run.ps1 test           # runs pytest against 'wildfire_test' (rebuilt every run)
 ```
@@ -52,6 +55,8 @@ wildfire/        shared Python: db.py (connection settings), ingest.py (insert +
 simulator/       simulate.py (CLI), scenarios.py (value generators)
 api/             main.py (FastAPI), __main__.py (python -m api), templates/, static/ (dashboard)
 db/migrations/   004_api_views.sql (read models for the API: zone status, alerts, attention, rejections)
+db/migrations/   005_change_feed.sql (change_log audit table, log_change() triggers, NOTIFY, v_change_feed)
+docs/            HOW_IT_WORKS.md (full project guide), dashboard screenshots
 db/seed/         001_seed.sql (4 zones, 5 stations, 12 nodes)
 db/manage.py     create/reset a database and apply migrations + seed
 .pgdata/         project-local PostgreSQL 18 server (git-ignored, created by pg-init)
@@ -338,7 +343,9 @@ network interfaces. It reads the database settings from `.env`. Interactive docs
 | `POST /alerts/{id}/acknowledge` `{"name": "…"}` | `acknowledge_alert()` | blank name → 422; already acknowledged or resolved → **409** |
 | `POST /alerts/{id}/resolve` | `resolve_alert()` | resolved alerts are final → **409**; unknown alert → 404 |
 | `POST /readings` | `INSERT` via `wildfire/ingest.py` | 201 with the alert event, or **422** with the plain-language reason (also logged) |
-| `GET /health` | `SHOW server_version` | |
+| `GET /changes?limit=25` | `v_change_feed` | newest rows of the `change_log` audit trail |
+| `GET /events` | `LISTEN wildfire_changes` | **live stream** (Server-Sent Events): one event per committed change |
+| `GET /health` | `SHOW server_version` | also the database name, host and port (shown on the dashboard) |
 
 The 409 body is the database's own message, for example
 `{"detail": "Alert 1 is resolved and final; new danger opens a new alert"}`.
@@ -355,7 +362,13 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/readings -ContentType appli
 
 ## Dashboard
 
-http://127.0.0.1:8000/ refreshes every 5 seconds and has four panels:
+http://127.0.0.1:8000/ updates **immediately** when anything in the database changes (see
+[Live updates](#live-updates-backend--frontend)) and also polls every 5 seconds. Under the header, a
+flow bar shows the path a change takes: **PostgreSQL → trigger `log_change()` → FastAPI `/events` → this page**.
+Each step lights up as a change passes through it. Every panel shows the endpoint and view it reads,
+e.g. `GET /zones/risk ← v_zone_status`.
+
+The panels:
 
 1. **Zone risk**: the score and its colour band (the 30-minute *trend*) next to the zone's open alert
    severity (the *instant* signal). A ✓ marks an acknowledged alert.
@@ -364,10 +377,50 @@ http://127.0.0.1:8000/ refreshes every 5 seconds and has four panels:
    Errors such as a 409 appear in a banner.
 3. **Silent and maintenance nodes**: a silent node is a fault (red); maintenance/offline is planned downtime (grey).
 4. **Rejected readings, last hour**: the count plus the plain-language messages from `rejected_reading`.
+5. **Live database changes**: every INSERT / UPDATE / DELETE with the old → new values and who made it
+   (`psql`, `wildfire-simulator`, `wildfire-api`).
 
 A panel only redraws when its data has changed, so its buttons aren't replaced while you're clicking them.
 
 ![All four panels: a critical alert, a silent node, planned maintenance and rejected readings](docs/dashboard-all-panels.jpg)
+
+## Live updates (backend → frontend)
+
+```
+ any client            PostgreSQL 18                                  FastAPI               browser
+ (psql, simulator,  ─► table row changes ─► AFTER trigger log_change() ─► LISTEN       ─► EventSource("/events")
+  dashboard button)                          • INSERT INTO change_log     wildfire_       • adds the row to "Live database changes"
+                                             • pg_notify('wildfire_       changes         • lights up the affected panels
+                                               changes', JSON)  ──commit──► GET /events     • re-reads the views at once
+```
+
+- `005_change_feed.sql` puts one trigger on each of the 8 project tables. It records the change in
+  `change_log` (an audit trail you can query) and sends `NOTIFY wildfire_changes` with a small JSON payload.
+- `NOTIFY` is **transactional**: PostgreSQL delivers it only when the transaction commits. A rejected
+  reading or a rolled-back `BEGIN … ROLLBACK` never reaches the page.
+- `GET /events` keeps one `LISTEN` connection per open dashboard tab and forwards each notification as a
+  Server-Sent Event. The page then re-reads the views. The data still comes only from views; the event only
+  says *when* to read.
+- The header shows **● LIVE** while the stream is connected. If the API restarts it shows
+  "reconnecting… (polling)" and reconnects by itself. Polling every 5 s continues either way, because some
+  states change with time and not with data (a node *becomes* silent when 10 minutes pass).
+
+### Try it: change the database by hand and watch the page
+
+Keep the dashboard open, then in a second PowerShell window:
+
+```powershell
+.\run.ps1 psql -c "UPDATE sensor_node SET status = 'maintenance' WHERE code = 'N-03'"
+.\run.ps1 psql -c "UPDATE sensor_node SET status = 'active' WHERE code = 'N-03'"
+.\run.ps1 psql -c "INSERT INTO sensor_reading (node_id, recorded_at, temperature_c, humidity_pct, wind_kmh, smoke_ppm) SELECT id, now(), 41, 18, 22, 320 FROM sensor_node WHERE code = 'N-01'"
+.\run.ps1 psql -c "SELECT acknowledge_alert(1, 'Ranger Asha')"
+.\run.ps1 psql -c "SELECT * FROM v_change_feed ORDER BY change_id DESC LIMIT 5"
+```
+
+Each command shows up on the dashboard within about a second, labelled `psql`. The third one opens a
+**critical** alert, because the trigger engine runs no matter who inserts the row.
+
+![Live dashboard: a change from psql passed through the flow bar and lit up the affected panels](docs/dashboard-live.jpg)
 
 ## 5-minute demo script
 
@@ -383,10 +436,11 @@ windows in the project folder: window A runs the API, window B everything else.
 | 5 | B | `.\run.ps1 sim fire --zone "Pine Ridge" --duration 60 --interval 2 --seed 7 --demo` | 60 s | the terminal prints `ALERT #1 OPENED WATCH` (~10 s), then `ESCALATED WATCH -> WARNING` (~25 s), then `WARNING -> CRITICAL` (~40 s). The dashboard shows **one** alert changing colour, and Pine Ridge's band climbs to EXTREME |
 | 6 | browser | click **Acknowledge** on alert #1 | ~20 s | status changes to acknowledged by your name; the zone shows `CRITICAL ✓` |
 | 7 | browser | click **Resolve** | ~20 s | the alert leaves the list. Optional: run `Invoke-RestMethod -Method Post http://127.0.0.1:8000/alerts/1/resolve` to show the **409** "resolved and final" |
+| 7b | B | `.\run.ps1 psql -c "UPDATE sensor_node SET status = 'maintenance' WHERE code = 'N-03'"` | ~20 s | a change made *outside* the app appears at once: N-03 moves to maintenance, the flow bar lights up, and "Live database changes" shows `status: active -> maintenance` by `psql` |
 | 8 | B | `.\run.ps1 sim faulty --duration 120 --interval 5 --seed 4 --demo` | 2 min | the terminal prints `REJECTED: N-11: humidity 150.0 % is outside 0 to 100 %` and similar lines; they appear under "Rejected readings". About 1 min in, one node shows as **SILENT** (demo threshold 1 min) until the run ends |
 | 9 | — | Ctrl+C in window A | — | `--demo` has already restored the normal thresholds (10 / 30 min) |
 
-That's about 5½ minutes in total. To run it again, start from step 2: `db-reset` gives a clean database.
+That's about 6 minutes in total. To run it again, start from step 2: `db-reset` gives a clean database.
 If the dashboard shows "Database unavailable", step 1 was skipped.
 
 ## Optional: Docker (UNTESTED)
@@ -431,6 +485,7 @@ Stop the local `.\run.ps1 api` first, because both use port 8000.
 | `test_triggers.py` | 37 | validation messages, each rule at and just below its threshold, highest severity wins, dedup (5 readings → 1 alert), escalation without downgrade, re-opening an acknowledged alert, every lifecycle transition, new alert after resolve |
 | `test_concurrency.py` | 2 | a forced interleaving (B waits on A's zone lock, then updates the same alert) and 25 rounds of truly simultaneous inserts: always one alert, never an error |
 | `test_api.py` | 18 | every endpoint through FastAPI's TestClient: happy paths, 409 with the database message, blank name → 422, 404s, rejected reading → 422 and logged, database down → 503 message, "reads only from views" |
+| `test_change_feed.py` | 10 | reading and the alert it opens logged in order, old → new values and `application_name`, no-op updates ignored, readable keys, rollback leaves no trace, **NOTIFY only on commit**, the SSE generator (ready / change / keep-alive / closes its connection), `/changes`, `/health`, the flow bar on the page |
 | `test_simulator.py` | 12 | **end-to-end** through the real simulator: fire = one alert, watch → warning → critical; identical output for the same `--seed` + `--start-hour` (normal, fire, faulty); start hour shifts the day/night cycle; heatwave = Watch only; battery drain; faulty run logs rejections and goes silent; `--demo` restores config, also on Ctrl+C; the CLI as a subprocess |
 
 Tests that must commit (concurrency, simulator) use the `committed` fixture. It truncates readings, alerts

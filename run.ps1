@@ -18,10 +18,14 @@
     .\run.ps1 api        # serve the API and dashboard on http://127.0.0.1:8000 (Ctrl+C to stop)
 .EXAMPLE
     .\run.ps1 sim fire --zone "Pine Ridge" --demo   # run the simulator (scenario first, then options)
+.EXAMPLE
+    .\run.ps1 psql      # open psql on the 'wildfire' database (password taken from .env, never shown)
+.EXAMPLE
+    .\run.ps1 psql -c "UPDATE sensor_node SET status = 'maintenance' WHERE code = 'N-03'"
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'setup', 'pg-init', 'pg-start', 'pg-stop', 'pg-status', 'db-reset', 'test', 'check-db', 'api', 'sim')]
+    [ValidateSet('help', 'setup', 'pg-init', 'pg-start', 'pg-stop', 'pg-status', 'db-reset', 'test', 'check-db', 'api', 'sim', 'psql')]
     [string]$Task = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -45,6 +49,17 @@ function Assert-Venv {
 function Assert-PgBin {
     if (-not (Test-Path (Join-Path $PgBin 'pg_ctl.exe'))) {
         throw "PostgreSQL 18 programs not found in '$PgBin'. Install PostgreSQL 18 or set PG_BIN."
+    }
+}
+
+function Import-DotEnv {
+    # Load KEY=VALUE lines from .env into this process (real environment variables win).
+    $path = Join-Path $PSScriptRoot '.env'
+    if (-not (Test-Path $path)) { throw "No .env found. Run '.\run.ps1 setup' and '.\run.ps1 pg-init' first." }
+    foreach ($line in Get-Content $path) {
+        if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$' -and -not (Test-Path "env:$($Matches[1])")) {
+            Set-Item -Path "env:$($Matches[1])" -Value $Matches[2]
+        }
     }
 }
 
@@ -137,6 +152,12 @@ switch ($Task) {
         if (-not $Rest -or $Rest[0].StartsWith('-')) { throw "Usage: .\run.ps1 sim <normal|heatwave|fire|faulty> [options]" }
         $scenario, $options = $Rest[0], @($Rest | Select-Object -Skip 1)
         & $Python simulator\simulate.py --scenario $scenario @options
+    }
+    'psql' {
+        Assert-PgBin
+        Import-DotEnv
+        $db = if ($env:WILDFIRE_DB) { $env:WILDFIRE_DB } else { 'wildfire' }
+        & (Join-Path $PgBin 'psql.exe') -d $db @Rest
     }
     'check-db' {
         Assert-Venv

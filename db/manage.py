@@ -35,14 +35,14 @@ def sql_files(include_seed: bool) -> list[Path]:
 
 def recreate_database(dbname: str) -> None:
     """Drop (forcing out other sessions) and create an empty database."""
-    with psycopg.connect(conninfo(os.getenv("PGADMIN_DB", "postgres")), autocommit=True) as admin:
+    with psycopg.connect(conninfo(os.getenv("PGADMIN_DB", "postgres"), "wildfire-setup"), autocommit=True) as admin:
         admin.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(dbname)))
         admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname)))
 
 
 def apply_files(dbname: str, include_seed: bool = True, verbose: bool = True) -> None:
     """Run every migration (and seed) file in one transaction: all or nothing."""
-    with psycopg.connect(conninfo(dbname)) as conn:
+    with psycopg.connect(conninfo(dbname, "wildfire-setup")) as conn:
         for path in sql_files(include_seed):
             if verbose:
                 print(f"  applying {path.relative_to(ROOT).as_posix()}")

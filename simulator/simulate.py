@@ -120,7 +120,7 @@ def resolve_zone(conn, zone: str) -> tuple[int, str]:
 @contextmanager
 def demo_settings(dbname: str | None, out: Callable[[str], None]):
     """Shorten silent/risk thresholds for a live demo, then always put them back."""
-    with db.connect(dbname, autocommit=True) as conn:
+    with db.connect(dbname, app="wildfire-simulator", autocommit=True) as conn:
         old = dict(zip(DEMO_SETTINGS, conn.execute(
             "SELECT silent_threshold_minutes, risk_window_minutes FROM system_config").fetchone()))
         if old == DEMO_SETTINGS:
@@ -136,7 +136,7 @@ def demo_settings(dbname: str | None, out: Callable[[str], None]):
         yield
     finally:
         # A fresh connection: the main one may be mid-statement after Ctrl+C.
-        with db.connect(dbname, autocommit=True) as conn:
+        with db.connect(dbname, app="wildfire-simulator", autocommit=True) as conn:
             conn.execute("UPDATE system_config SET silent_threshold_minutes = %s, risk_window_minutes = %s",
                          (old["silent_threshold_minutes"], old["risk_window_minutes"]))
         out(f"demo mode off: restored silent threshold {old['silent_threshold_minutes']} min, "
@@ -181,7 +181,7 @@ def run(cfg: SimConfig) -> Summary:
     rng = random.Random(cfg.seed)
     summary = Summary(scenario=cfg.scenario)
 
-    with db.connect(cfg.dbname, autocommit=True) as conn:
+    with db.connect(cfg.dbname, app="wildfire-simulator", autocommit=True) as conn:
         nodes = load_nodes(conn)
         for node in nodes:
             node.offset = round(rng.uniform(-1.5, 1.5), 2)

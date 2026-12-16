@@ -1,4 +1,10 @@
-// Dashboard: polls the JSON API every few seconds and renders four panels.
+// Dashboard: renders the panels from the JSON API.
+// Two ways data arrives:
+//   1. Live push: EventSource("/events"). The API LISTENs on PostgreSQL's
+//      'wildfire_changes' channel; every committed change (trigger log_change)
+//      arrives here at once, is shown in the change feed, and triggers a refresh.
+//   2. Polling every few seconds, as a fallback and for time-based states
+//      (a node becomes "silent" because time passes, not because a row changed).
 // All text from the server is inserted with textContent (never innerHTML),
 // because reasons and rejection messages can contain user-supplied values.
 "use strict";
@@ -136,6 +142,108 @@ function renderRejections(data) {
     el("li", {}, el("span", { class: "when" }, time(r.rejected_at)), r.error_message)), ...more);
 }
 
+// ---------------------------------------------------------- change feed
+const FEED_MAX = 30;
+const feedRows = [];          // newest first
+const seenIds = new Set();
+let changeTotal = 0;
+
+function addChanges(changes, live) {
+  let added = 0;
+  for (const c of changes) {
+    if (seenIds.has(c.change_id)) continue;
+    seenIds.add(c.change_id);
+    feedRows.push({ ...c, fresh: live });
+    added++;
+  }
+  feedRows.sort((a, b) => b.change_id - a.change_id);
+  feedRows.splice(FEED_MAX);
+  if (added) renderFeed();
+}
+
+function renderFeed() {
+  const body = $("changes");
+  if (feedRows.length === 0) {
+    body.replaceChildren(el("tr", {}, el("td", { colspan: 6, class: "empty" },
+      "No changes yet. Run the simulator, click a button, or change a row in psql.")));
+    return;
+  }
+  body.replaceChildren(...feedRows.map((c) => {
+    const row = el("tr", { class: c.fresh ? "fresh" : "" },
+      el("td", { class: "when" }, time(c.changed_at)),
+      el("td", {}, el("span", { class: "op op-" + c.operation.toLowerCase() }, c.operation)),
+      el("td", {}, el("code", {}, c.table_name)),
+      el("td", {}, c.row_key || "–"),
+      el("td", { class: "what" }, c.summary),
+      el("td", { class: "by" }, c.changed_by));
+    c.fresh = false;           // highlight only once
+    return row;
+  }));
+}
+
+// Which panels show data from which table, so a change can light them up.
+const TABLE_PANELS = {
+  sensor_reading: ["zones"], alert_log: ["zones", "alerts"], sensor_node: ["nodes", "zones"],
+  rejected_reading: ["rejections"], alert_rule: ["zones"], system_config: ["zones", "nodes"],
+  forest_zone: ["zones"], weather_station: [],
+};
+
+function flash(id) {
+  const node = $(id);
+  if (!node) return;
+  node.classList.remove("flash");
+  void node.offsetWidth;       // restart the CSS animation
+  node.classList.add("flash");
+}
+
+// --------------------------------------------------------------- live push
+let live = false;
+function setLive(on) {
+  live = on;
+  const badge = $("live");
+  badge.className = "live " + (on ? "on" : "off");
+  badge.textContent = on ? "● LIVE" : "○ reconnecting… (polling)";
+}
+
+async function loadHealth() {
+  try {
+    const h = await api("/health");
+    $("conn-info").textContent = `${h.dbname} @ ${h.host}:${h.port} (v${h.postgres})`;
+  } catch (err) {
+    $("conn-info").textContent = "not reachable";
+  }
+}
+
+function connectLive() {
+  if (!window.EventSource) return;           // very old browser: polling only
+  const source = new EventSource("/events");
+  source.addEventListener("ready", () => {
+    setLive(true);
+    loadHealth();
+    loadFeed();                              // catch up on anything missed while disconnected
+    scheduleRefresh();
+  });
+  source.addEventListener("change", (event) => {
+    const c = JSON.parse(event.data);
+    changeTotal++;
+    $("change-total").textContent = changeTotal;
+    ["flow-db", "flow-trigger", "flow-api", "flow-page"].forEach((id, i) => setTimeout(() => flash(id), i * 120));
+    (TABLE_PANELS[c.table] || []).forEach((p) => flash("panel-" + p));
+    flash("panel-changes");
+    addChanges([{ change_id: c.id, changed_at: c.at, table_name: c.table, operation: c.op,
+                  row_key: c.key, summary: c.summary, changed_by: c.by }], true);
+    scheduleRefresh();
+  });
+  source.onerror = () => setLive(false);     // EventSource reconnects by itself
+}
+
+async function loadFeed() {
+  try {
+    addChanges(await api(`/changes?limit=${FEED_MAX}`), false);
+    if (feedRows.length === 0) renderFeed();
+  } catch (err) { /* the banner from refresh() already explains */ }
+}
+
 // ----------------------------------------------------------------- actions
 async function acknowledge(id) {
   const name = nameInput.value.trim();
@@ -176,6 +284,20 @@ function renderIfChanged(key, data, render) {
   render(data);
 }
 
+// Many changes can arrive at once (a simulator tick inserts ~11 readings):
+// collapse them into one refresh, and never run two refreshes at the same time.
+let refreshTimer = null, refreshing = false, refreshAgain = false;
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(async () => {
+    if (refreshing) { refreshAgain = true; return; }
+    refreshing = true;
+    await refresh();
+    refreshing = false;
+    if (refreshAgain) { refreshAgain = false; scheduleRefresh(); }
+  }, 150);
+}
+
 let lastError = null;
 async function refresh() {
   try {
@@ -199,4 +321,7 @@ async function refresh() {
 }
 
 refresh();
+loadHealth();
+loadFeed();
+connectLive();
 setInterval(refresh, REFRESH_MS);

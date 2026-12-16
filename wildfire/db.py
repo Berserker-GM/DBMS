@@ -19,9 +19,14 @@ def load_env() -> None:
     load_dotenv(ROOT / ".env", override=False)
 
 
-def conninfo(dbname: str | None = None) -> str:
-    """libpq conninfo from the standard PG* variables; defaults to the main database."""
+def conninfo(dbname: str | None = None, app: str = "wildfire") -> str:
+    """libpq conninfo from the standard PG* variables; defaults to the main database.
+
+    `app` becomes the session's application_name, which change_log records as
+    "changed_by" (psql sessions show up as "psql").
+    """
     return psycopg.conninfo.make_conninfo(
+        application_name=app,
         host=os.getenv("PGHOST", "localhost"),
         port=os.getenv("PGPORT", "5432"),
         user=os.getenv("PGUSER", "postgres"),
@@ -38,5 +43,5 @@ def test_db_name() -> str:
     return os.getenv("WILDFIRE_TEST_DB", "wildfire_test")
 
 
-def connect(dbname: str | None = None, **kwargs) -> psycopg.Connection:
-    return psycopg.connect(conninfo(dbname), **kwargs)
+def connect(dbname: str | None = None, app: str = "wildfire", **kwargs) -> psycopg.Connection:
+    return psycopg.connect(conninfo(dbname, app), **kwargs)

@@ -47,7 +47,7 @@ main {
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   padding: 0.9rem 1rem; min-width: 0;
 }
-.panel.wide { grid-column: 1 / -1; }
+.panel.wide { grid-column: 1 / -1; overflow-x: auto; }
 h2 { margin: 0 0 0.6rem; font-size: 1rem; }
 h2 small { font-weight: 400; color: var(--muted); font-size: 0.8rem; margin-left: 0.4rem; }
 .count {
@@ -112,7 +112,48 @@ button:disabled { opacity: 0.5; cursor: default; }
 .tag.planned { background: var(--nodata-bg); color: var(--nodata); }
 .empty { color: var(--muted); font-style: italic; }
 
+/* ---------------------------------------------------- live connection */
+.live { display: block; font-weight: 700; letter-spacing: 0.04em; }
+.live.on  { color: #7ee2a0; }
+.live.off { color: #f3b8b0; }
+.live.on::after { content: " PostgreSQL → browser"; font-weight: 400; color: #d8c8b8; letter-spacing: 0; }
+
+.flow {
+  display: flex; align-items: stretch; gap: 0.5rem; margin: 1rem 1.5rem 0;
+  font-size: 0.82rem;
+}
+.flow .step {
+  flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 0.5rem 0.75rem; display: flex; flex-direction: column; min-width: 0;
+}
+.flow .step span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow .arrow { align-self: center; color: var(--muted); font-size: 1.2rem; }
+
+.src {
+  float: right; font: 0.72rem/1.6 ui-monospace, Consolas, monospace; font-weight: 400;
+  color: var(--muted); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 4px; padding: 0 0.4rem;
+}
+.panel-head h2 { flex: 1; }
+
+/* a panel or flow step lights up when a database change reaches it */
+@keyframes flash { from { box-shadow: 0 0 0 3px #f5a524; border-color: #f5a524; } to { box-shadow: 0 0 0 3px transparent; } }
+.flash { animation: flash 1.2s ease-out; }
+
+.feed td { font-size: 0.82rem; vertical-align: top; }
+.feed td.what { white-space: normal; width: 55%; }
+.feed td.by, .feed td.when { color: var(--muted); }
+.feed tr.fresh td { animation: fresh 2.5s ease-out; }
+@keyframes fresh { from { background: #fff3d6; } to { background: transparent; } }
+.op { font-size: 0.72rem; font-weight: 700; padding: 0.05rem 0.4rem; border-radius: 4px; }
+.op-insert   { background: var(--low-bg); color: var(--low); }
+.op-update   { background: #e1ecfb; color: #1d4f91; }
+.op-delete, .op-truncate { background: var(--extreme-bg); color: var(--extreme); }
+
 @media (max-width: 900px) {
+  .flow { flex-direction: column; }
+  .flow .arrow { transform: rotate(90deg); }
+  .src { float: none; display: inline-block; }
   main { grid-template-columns: 1fr; }
   .panel.wide { overflow-x: auto; }
 }
